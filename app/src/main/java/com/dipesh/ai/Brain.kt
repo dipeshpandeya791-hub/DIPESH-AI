@@ -25,6 +25,10 @@ class Brain(private val store: Store, private val tools: Tools) {
     @Volatile var mode: Persona.Mode = Persona.Mode.NORMAL
     /** How the user seemed to feel in their latest message; shapes the tone of the next reply. */
     @Volatile var mood: Persona.Mood = Persona.Mood.NEUTRAL
+    /** True while the user is talking to the assistant (not typing): replies are kept short and spoken-friendly, and thinking stays light. */
+    @Volatile var voice: Boolean = false
+    /** Models that rejected the thinking setting; it is not sent to them again. */
+    private val noThinking = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     data class Result(val text: String, val isError: Boolean = false)
 
@@ -69,7 +73,7 @@ class Brain(private val store: Store, private val tools: Tools) {
     // ---------------- Google Gemini (streaming) ----------------
     private suspend fun replyGemini(history: List<ChatMsg>, image: String?, onText: (String) -> Unit): Result {
         val contents = JSONArray()
-        history.takeLast(20).dropWhile { it.role != "user" }.forEach {
+        ChatHistory.prepare(history).forEach {
             contents.put(
                 JSONObject()
                     .put("role", if (it.role == "user") "user" else "model")
@@ -85,22 +89,42 @@ class Brain(private val store: Store, private val tools: Tools) {
         val system = systemPrompt()
 
         var withTools = true
+        // Light thinking for quick questions, deep thinking for hard ones (see Effort). Dropped automatically if a model rejects it.
+        val preferred = model
+        val effort = Effort.choose(history.lastOrNull { it.role == "user" }?.text.orEmpty(), mode, voice, image != null)
+        var thinking: String? = if (preferred in noThinking) null else effort.api
         fun build(): String = JSONObject()
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
             .put("contents", contents)
             .apply {
                 if (withTools) put("tools", JSONArray().put(JSONObject().put("functionDeclarations", tools.geminiDeclarations(recentUserText(history)))))
             }
-            .put("generationConfig", JSONObject().put("maxOutputTokens", 2048))
+            .put("generationConfig", JSONObject().put("maxOutputTokens", 2048).apply {
+                thinking?.let { put("thinkingConfig", JSONObject().put("thinkingLevel", it)) }
+            })
             .toString()
 
-        repeat(12) {
-            val (stream, used) = try {
-                openStream(build(), model)
-            } catch (e: ApiError) {
-                // A rejected tool list must not break chatting: retry once as a plain conversation.
-                if (e.code == 400 && withTools) { withTools = false; openStream(build(), model) } else throw e
+        // A rejected setting must never break chatting: drop the thinking level first, then the tool list.
+        suspend fun openWithFallbacks(): Pair<ResponseBody, String> {
+            var droppedThinking = false
+            while (true) {
+                try {
+                    val opened = openStream(build(), model)
+                    if (droppedThinking && withTools) noThinking.add(preferred) // only the thinking setting was in the way
+                    return opened
+                } catch (e: ApiError) {
+                    when {
+                        e.code != 400 -> throw e
+                        thinking != null -> { thinking = null; droppedThinking = true }
+                        withTools -> withTools = false
+                        else -> throw e
+                    }
+                }
             }
+        }
+
+        repeat(12) {
+            val (stream, used) = openWithFallbacks()
             model = used
             onText("")
 
@@ -181,7 +205,7 @@ class Brain(private val store: Store, private val tools: Tools) {
     // ---------------- Anthropic Claude ----------------
     private suspend fun replyClaude(history: List<ChatMsg>, image: String?, onText: (String) -> Unit): Result {
         val msgs = JSONArray()
-        history.takeLast(20).dropWhile { it.role != "user" }.forEach {
+        ChatHistory.prepare(history).forEach {
             msgs.put(JSONObject().put("role", it.role).put("content", it.text))
         }
         if (image != null && msgs.length() > 0) {
@@ -266,7 +290,7 @@ class Brain(private val store: Store, private val tools: Tools) {
         val st = store.settings.value
         if (st.openaiUrl.isBlank()) return Result("Set the server address in Settings > AI & API > Free / local server.", true)
         val msgs = JSONArray().put(JSONObject().put("role", "system").put("content", systemPrompt()))
-        history.takeLast(20).dropWhile { it.role != "user" }.forEach {
+        ChatHistory.prepare(history).forEach {
             msgs.put(JSONObject().put("role", if (it.role == "user") "user" else "assistant").put("content", it.text))
         }
         if (image != null && msgs.length() > 1) {
@@ -343,6 +367,8 @@ class Brain(private val store: Store, private val tools: Tools) {
             append("Emotional intelligence: notice feelings behind words, read between the lines, remember what matters to the user, and respond like a caring, perceptive friend. Reason carefully before answering hard questions, and say when you are unsure instead of guessing. ")
             if (s.userName.isNotBlank()) append("The user's name is ${s.userName}. ")
             append("Replies are often spoken aloud, so prefer 1-4 short sentences; use markdown lists or code blocks only when they really help. ")
+            if (voice) append("The user is talking to you by voice right now: answer in one to three short, natural spoken sentences, with no markdown, lists or emoji. ")
+            else append("The user is typing, so when it clearly helps you may be a little more detailed or structured. ")
             append("Use your tools to act on the phone and fetch live information instead of guessing. ")
             append("Default language if the user's language is unclear: ${Locale.forLanguageTag(s.language).getDisplayName(Locale.ENGLISH)} (${s.language}). ")
             append("Current date and time: $now. ")

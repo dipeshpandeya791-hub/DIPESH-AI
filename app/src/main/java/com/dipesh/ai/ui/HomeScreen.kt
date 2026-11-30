@@ -340,6 +340,37 @@ private fun HudPanels(vm: AssistantViewModel, onNavigate: (String) -> Unit) {
         }
     }
     Spacer(Modifier.height(10.dp))
+    run {
+        val moods = com.dipesh.ai.studio.Moods
+        val today = vm.todayMood
+        val week = vm.moodWeek
+        val letters = dayLetters()
+        HoloPanel(Modifier.fillMaxWidth()) {
+            HoloLabel("MOOD")
+            Text(
+                if (today == null) "How are you feeling today?" else "Today: ${moods.icon(today)} ${moods.label(today)}",
+                style = MaterialTheme.typography.bodyMedium, color = c.text
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(com.dipesh.ai.Persona.Mood.HAPPY, com.dipesh.ai.Persona.Mood.NEUTRAL, com.dipesh.ai.Persona.Mood.SAD,
+                    com.dipesh.ai.Persona.Mood.STRESSED, com.dipesh.ai.Persona.Mood.TIRED, com.dipesh.ai.Persona.Mood.ANGRY).forEach { m ->
+                    GlassChip(moods.icon(m) + " " + moods.label(m).replaceFirstChar { it.uppercase() }, today == m, { vm.checkIn(m) })
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                week.forEachIndexed { i, m ->
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(if (m == null) "·" else moods.icon(m), style = MaterialTheme.typography.bodyLarge, color = c.textMuted)
+                        Text(letters[i], style = MaterialTheme.typography.labelSmall, color = c.textMuted)
+                    }
+                }
+            }
+            Text("Private: your mood notes stay on this phone. Ask \"how was my mood this week?\" any time.", style = MaterialTheme.typography.bodySmall, color = c.textMuted, modifier = Modifier.padding(top = 6.dp))
+        }
+    }
+    Spacer(Modifier.height(10.dp))
     HoloPanel(Modifier.fillMaxWidth()) {
         HoloLabel("SYSTEM STATUS")
         HudLine("AI core", if (keyReady) "Ready · ${settings.provider}" else "Add API key in Settings", keyReady)
@@ -347,6 +378,7 @@ private fun HudPanels(vm: AssistantViewModel, onNavigate: (String) -> Unit) {
         HudLine("Microphone", when { vm.handsFree -> "Hands-free ON"; vm.voiceConversation -> "Voice chat ON"; else -> "Off" }, if (vm.handsFree || vm.voiceConversation) true else null)
         HudLine("Assistant", vm.status.name.lowercase().replaceFirstChar { it.uppercase() })
         HudLine("Language", settings.language)
+        HudLine("Last reply", when { vm.lastReplyMs < 0 -> "No reply yet"; vm.lastReplyMs == 0L -> "Instant (on the phone)"; else -> "First words in " + String.format(java.util.Locale.US, "%.1f", vm.lastReplyMs / 1000.0) + " s" })
     }
     Spacer(Modifier.height(10.dp))
 

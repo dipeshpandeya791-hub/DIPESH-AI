@@ -4,7 +4,7 @@ data class Feature(val category: String, val icon: String, val title: String, va
 
 /** Everything the app can do, grouped for the holographic features overlay. Routes open the matching screen. */
 object FeatureCatalog {
-    val routes = setOf("chat", "control", "settings", "camera", "studio/agent", "studio/website", "studio/video", "studio/videomaker",
+    val routes = setOf("home", "chat", "control", "settings", "camera", "studio/agent", "studio/website", "studio/video", "studio/videomaker",
         "studio/api", "studio/tasks", "studio/offline", "studio/library")
 
     val all = listOf(
@@ -14,6 +14,9 @@ object FeatureCatalog {
         Feature("Talk & listen", "🎲", "Fun & games", "Say: flip a coin, roll a dice, pick between pizza or burger, tell me a joke", "chat"),
         Feature("Talk & listen", "🏆", "Yeti levels & badges", "Earn XP, a daily streak and badges for finishing tasks, focus sessions and using the assistant", "chat"),
         Feature("Talk & listen", "🎯", "Focus mode", "Say: start focus 25 minutes. The Yeti sits quietly and celebrates when you finish", "chat"),
+        Feature("Talk & listen", "⚡", "Speaks while it writes", "Starts talking after the first sentence instead of waiting for the whole answer; thinks lightly for quick questions and deeper for hard ones", "settings"),
+        Feature("Talk & listen", "💬", "Instant small talk", "Hello, thanks, good night, how are you and who are you are answered at once in English, Nepali or Hindi, even offline", "chat"),
+        Feature("Talk & listen", "💙", "Mood journal", "Tap how you feel on Home or just tell it; ask \"how was my mood this week?\". Private, stays on the phone", "home"),
         Feature("Talk & listen", "🗣", "Natural Gemini voices", "30 human-sounding voices with emotional delivery; falls back to the phone voice", "settings"),
         Feature("Talk & listen", "🐾", "Floating Yeti pet", "A tiny animated Yeti on your screen: tap to talk, drag to move, it sleeps and wakes", "settings"),
         Feature("Talk & listen", "🌍", "Languages & voices", "Any language your phone's speech engine has, with voices per situation", "settings"),

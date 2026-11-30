@@ -338,6 +338,9 @@ fun SettingsScreen(vm: AssistantViewModel, onRequestPermissions: (Array<String>)
             SettingRow("Use natural voice") {
                 GlassSwitch(s.naturalVoice) { v -> vm.update { it.copy(naturalVoice = v) } }
             }
+            SettingRow("Start speaking while the answer is being written (faster)") {
+                GlassSwitch(s.speakWhileWriting) { v -> vm.update { it.copy(speakWhileWriting = v) } }
+            }
             Spacer(Modifier.height(8.dp))
             Text("Emotional delivery", style = MaterialTheme.typography.titleSmall, color = c.text)
             Spacer(Modifier.height(6.dp))

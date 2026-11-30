@@ -31,6 +31,7 @@ data class Settings(
     val openaiModel: String = "llama3.2",
     val cycleVoices: Boolean = false,
     val naturalVoice: Boolean = true, // Gemini speech (needs the Gemini key); falls back to the phone voice
+    val speakWhileWriting: Boolean = true, // start speaking after the first sentence instead of waiting for the whole answer
     val geminiVoice: String = "Aoede",
     val geminiTone: String = "Natural",
     val geminiTtsModel: String = "gemini-2.5-flash-preview-tts"

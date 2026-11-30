@@ -1,0 +1,54 @@
+package com.dipesh.ai
+
+/**
+ * Picks how hard the AI should think about a message. Thinking longer gives better answers to hard problems
+ * but delays the first word, so greetings, phone commands and quick facts use the lightest setting.
+ * [Level.api] is the Gemini `thinkingLevel` value, or null to leave the model's own default.
+ */
+object Effort {
+    enum class Level(val api: String?) { FAST("low"), BALANCED(null), DEEP("high") }
+
+    private val deepWords = Regex(
+        "\\b(coding|python|kotlin|javascript|typescript|html|css|(my|this|that|the|some|a) (code|program|script|function)|" +
+            "debug|bug|exception|stack ?trace|compile|algorithm|regex|sql|github|refactor|" +
+            "solve|prove|proof|derive|equation|integral|calculus|theorem|probability|statistics|optimi[sz]e|architecture|" +
+            "strategy|business plan|analy[sz]e|analysis|compare|pros and cons|step by step|essay|research|" +
+            "summari[sz]e (this|the|that)|write (a|an|the|me a|me an) [a-z ]{0,24}(story|essay|report|email|letter|poem|speech|article|script|program|code|plan))\\b"
+    )
+    private val reasonWords = Regex(
+        "\\b(why|how does|how do|how can|how would|explain|difference|what if|should i|which is better|recommend|advice|decide|meaning of|" +
+            "pros|cons|tips|ideas|suggest|translate)\\b|किन|कसरी|के फरक|समझा|व्याख्या|सुझाव|क्यों|कैसे|अंतर"
+    )
+
+    fun choose(text: String, mode: Persona.Mode = Persona.Mode.NORMAL, voice: Boolean = false, hasImage: Boolean = false): Level {
+        val t = text.trim()
+        if (t.isEmpty() || hasImage) return Level.BALANCED
+        val lower = t.lowercase()
+        val words = t.split(Regex("\\s+")).size
+        val marks = t.count { it == '.' || it == '?' || it == '!' || it == '।' }
+        if (deepWords.containsMatchIn(lower) || t.contains("```") || words > 60 || marks >= 5) return Level.DEEP
+        if (mode == Persona.Mode.BOSS) return Level.FAST
+        if (mode == Persona.Mode.STUDY) return Level.BALANCED
+        val reasoning = reasonWords.containsMatchIn(lower)
+        if (reasoning && !(voice && words <= 12)) return Level.BALANCED
+        if (words > 25) return Level.BALANCED
+        return Level.FAST
+    }
+}
+
+/** Tidies the chat history before it is sent to the AI. */
+object ChatHistory {
+    /**
+     * Keeps the last [limit] messages, starts at a user message and joins neighbours with the same role.
+     * (Interrupting a reply leaves two user messages in a row, which some models reject.)
+     */
+    fun prepare(history: List<ChatMsg>, limit: Int = 20): List<ChatMsg> {
+        val out = ArrayList<ChatMsg>()
+        for (m in history.takeLast(limit).dropWhile { it.role != "user" }) {
+            val last = out.lastOrNull()
+            if (last != null && last.role == m.role) out[out.size - 1] = ChatMsg(m.role, last.text + "\n\n" + m.text)
+            else out.add(m)
+        }
+        return out
+    }
+}

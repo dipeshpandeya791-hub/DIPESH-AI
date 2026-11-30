@@ -72,6 +72,7 @@ class SettingsRepository(private val context: Context, private val scope: Corout
         val OPENAI_MODEL = stringPreferencesKey("openai_model")
         val CYCLE = booleanPreferencesKey("cycle_voices")
         val NATURAL = booleanPreferencesKey("natural_voice")
+        val STREAM_SPEECH = booleanPreferencesKey("speak_while_writing")
         val G_VOICE = stringPreferencesKey("gemini_voice")
         val G_TONE = stringPreferencesKey("gemini_tone")
         val G_TTS_MODEL = stringPreferencesKey("gemini_tts_model")
@@ -108,6 +109,7 @@ class SettingsRepository(private val context: Context, private val scope: Corout
                 openaiModel = this[OPENAI_MODEL] ?: d.openaiModel,
                 cycleVoices = this[CYCLE] ?: d.cycleVoices,
                 naturalVoice = this[NATURAL] ?: d.naturalVoice,
+                speakWhileWriting = this[STREAM_SPEECH] ?: d.speakWhileWriting,
                 geminiVoice = this[G_VOICE] ?: d.geminiVoice,
                 geminiTone = this[G_TONE] ?: d.geminiTone,
                 geminiTtsModel = this[G_TTS_MODEL] ?: d.geminiTtsModel
@@ -144,6 +146,7 @@ class SettingsRepository(private val context: Context, private val scope: Corout
             this[OPENAI_MODEL] = s.openaiModel
             this[CYCLE] = s.cycleVoices
             this[NATURAL] = s.naturalVoice
+            this[STREAM_SPEECH] = s.speakWhileWriting
             this[G_VOICE] = s.geminiVoice
             this[G_TONE] = s.geminiTone
             this[G_TTS_MODEL] = s.geminiTtsModel

@@ -157,6 +157,7 @@ class YetiBrain(private val rnd: java.util.Random = java.util.Random(), private 
             "error" -> start(Act.CONFUSED, 2.4f)
             "laugh" -> start(Act.LAUGH, 2.6f)
             "comfort" -> start(Act.SAD, 3.4f)
+            "wave" -> start(Act.WAVE, 2.6f)
         }
     }
 

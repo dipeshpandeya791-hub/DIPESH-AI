@@ -20,6 +20,10 @@ import com.dipesh.ai.studio.ExpenseStore
 import com.dipesh.ai.studio.Expenses
 import com.dipesh.ai.studio.Ev
 import com.dipesh.ai.studio.LocalSkills
+import com.dipesh.ai.studio.MoodEntry
+import com.dipesh.ai.studio.MoodStore
+import com.dipesh.ai.studio.Moods
+import com.dipesh.ai.studio.SmallTalk
 import com.dipesh.ai.studio.Progress
 import com.dipesh.ai.studio.ProgressState
 import com.dipesh.ai.studio.ProgressStore
@@ -134,7 +138,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         WidgetBus.provider = { status.name }
-        ui.post { progress = progressStore.load() } // after construction, so the lazy stores exist
+        ui.post { progress = progressStore.load(); moods = moodStore.load() } // after construction, so the lazy stores exist
         WidgetBus.levelProvider = { level }
         // tapping the Yeti talks to the assistant right here: starts a voice conversation (mic stays on until tapped again)
         WidgetBus.onTap = {
@@ -225,6 +229,8 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- sending & generating ----------
     fun send(text: String, image: String? = null) {
         val t = text.trim()
+        val byVoice = heardByVoice
+        heardByVoice = false
         if (t.isEmpty() || status == Status.THINKING) {
             // Ignored input must never leave the mic dead in a voice mode.
             if (status != Status.THINKING && (handsFree || voiceConversation)) ui.postDelayed({ if ((handsFree || voiceConversation) && status == Status.IDLE) listenOnce() }, 300)
@@ -232,6 +238,8 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         }
         voice.stopListening()
         voice.stopSpeaking()
+        if (liveOn) { job?.cancel(); liveEnd() } // a new message interrupts an answer that is still being written and spoken
+        brain.voice = byVoice
         awaitingCommand = false
         // Holographic display commands work with no AI key and are never sent to the model.
         award(Ev.COMMAND)
@@ -245,6 +253,13 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
                 Persona.Mode.NORMAL -> "Back to normal mode."
             }
             localCommand(t, ack) {}; return
+        }
+        if (image == null) {
+            if (Moods.isSummaryRequest(t)) { localCommand(t, Moods.summary(moods, today())) {}; return }
+            val st = store.settings.value
+            SmallTalk.parse(t, java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY), st.userName, st.language)?.let { r ->
+                localCommand(t, r.text) { r.event?.let { WidgetBus.post(it) } }; return
+            }
         }
         when (RuleBased.parse(t)) {
             RuleBased.Intent.ShowFeatures -> { localCommand(t, "Here is everything I can do.") { showFeatures = true }; return }
@@ -281,6 +296,8 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         } catch (e: Exception) {
             // Anything unexpected: say so, and go back to listening instead of leaving the app stuck on "thinking".
             streamingText = null
+            if (liveOn) voice.stopSpeaking()
+            liveEnd()
             banner = "Something went wrong: ${e.message?.take(120) ?: e.javaClass.simpleName}"
             onSpeechDone()
         }
@@ -290,17 +307,27 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         status = Status.THINKING
         streamingText = ""
         hint = "Thinking…"
+        val started = android.os.SystemClock.elapsedRealtime()
+        firstWordMs = -1L
         val history = db.messages().list(id).map { ChatMsg(it.role, it.text) }
         val last = history.lastOrNull()?.text.orEmpty()
         val mood = Persona.mood(last)
         brain.mood = mood
+        if (mood != Persona.Mood.NEUTRAL) { moods = Moods.add(moods, today(), mood); moodStore.save(moods) }
         when (mood) {
             Persona.Mood.SAD, Persona.Mood.STRESSED, Persona.Mood.TIRED -> WidgetBus.post("comfort")
             Persona.Mood.HAPPY -> WidgetBus.post("celebrate")
             else -> {}
         }
         val local = if (image == null) runCatching { tools.local(last) }.getOrNull() else null
-        val result = if (local != null) Brain.Result(local) else brain.reply(history, image) { streamingText = it }
+        val settings = store.settings.value
+        liveStart(settings.speakReplies && settings.speakWhileWriting && local == null)
+        val result = if (local != null) Brain.Result(local) else brain.reply(history, image) { full ->
+            streamingText = full
+            if (full.isNotEmpty() && firstWordMs < 0) firstWordMs = android.os.SystemClock.elapsedRealtime() - started
+            if (liveOn) ui.post { liveFeed(full) }
+        }
+        lastReplyMs = if (local != null) 0L else if (firstWordMs >= 0) firstWordMs else android.os.SystemClock.elapsedRealtime() - started
         db.messages().insert(
             MessageEntity(
                 conversationId = id, role = "assistant", text = result.text,
@@ -310,16 +337,79 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         db.conversations().touch(id, System.currentTimeMillis())
         streamingText = null
         WidgetBus.post(if (result.isError) "error" else "success")
-        if (!result.isError && store.settings.value.speakReplies) {
+        val speakError = result.isError && settings.speakReplies && result.text.length < 160
+        if (liveOn && live != null && !liveMuted) {
+            // Speech is already under way: say whatever is left, then let it finish by itself (it ends the turn).
+            val rest = if (result.isError) listOf(SpeechText.clean(result.text)).filter { speakError && it.isNotBlank() } else liveChunker.finish(result.text)
+            rest.forEach { liveSay(it) }
+            live?.end()
+            liveEnd()
+        } else if (liveMuted) {
+            liveEnd() // the user stopped the voice while the answer was still being written: stay quiet
+            if (status == Status.THINKING) onSpeechDone()
+        } else if (!result.isError && settings.speakReplies) {
+            liveEnd()
             status = Status.SPEAKING
             hint = "Speaking…"
             voice.speak(spokenForm(result.text)) { onSpeechDone() }
-        } else if (result.isError && store.settings.value.speakReplies && result.text.length < 160) {
+        } else if (speakError) {
+            liveEnd()
             status = Status.SPEAKING
             voice.speak(result.text, "error") { onSpeechDone() }
         } else {
+            liveEnd()
             onSpeechDone()
         }
+    }
+
+    // ---------------------------------------------------------------- speaking while the answer is still being written
+    private var liveOn = false
+    private var liveMuted = false
+    private var live: Voice.Speaker? = null
+    private var liveChunker = SpeechChunker()
+    private var liveText = ""
+    private var heardByVoice = false
+    @Volatile private var firstWordMs = -1L
+
+    /** How long the last answer took to start (first words on screen), in milliseconds; 0 for instant offline answers. */
+    var lastReplyMs by androidx.compose.runtime.mutableLongStateOf(-1L); private set
+
+    private fun liveStart(on: Boolean) {
+        liveOn = on
+        liveMuted = false
+        live = null
+        liveChunker = SpeechChunker()
+        liveText = ""
+    }
+
+    private fun liveEnd() {
+        liveOn = false
+        liveMuted = false
+        live = null
+        liveText = ""
+    }
+
+    /** Gets the whole text of the current model turn so far (empty when a new turn starts after a tool call). */
+    private fun liveFeed(full: String) {
+        if (!liveOn || liveMuted) return
+        if (full.isEmpty()) {
+            liveChunker.finish(liveText).forEach { liveSay(it) }
+            liveText = ""
+            return
+        }
+        liveText = full
+        liveChunker.feed(full).forEach { liveSay(it) }
+    }
+
+    private fun liveSay(chunk: String) {
+        if (!liveOn || liveMuted || chunk.isBlank()) return
+        val sp = live ?: voice.beginSpeech("reply") { onSpeechDone() }.also {
+            live = it
+            voice.stopListening()
+            status = Status.SPEAKING
+            hint = "Speaking…"
+        }
+        sp.add(chunk)
     }
 
     /** Runs a local action, records the exchange in the chat and speaks the reply (keeps hands-free mode going). */
@@ -342,6 +432,28 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         progress = n
         progressStore.save(n)
         if (up) { banner = "Level ${Progress.level(n.xp)}: ${Progress.title(Progress.level(n.xp))}! 🎉"; WidgetBus.post("celebrate") }
+    }
+
+    // ---------------------------------------------------------------- mood journal (private, stays on the phone)
+    private val moodStore by lazy { MoodStore(getApplication()) }
+    var moods by androidx.compose.runtime.mutableStateOf<List<MoodEntry>>(emptyList()); private set
+
+    /** The last seven days, oldest first; null for days without a mood note. */
+    val moodWeek: List<Persona.Mood?> get() = Moods.week(moods, today())
+
+    /** How today feels so far (a check-in counts more than a feeling noticed in conversation). */
+    val todayMood: Persona.Mood? get() = Moods.dominant(moods, today())
+
+    /** A tap on a mood chip on the Home screen: saves it, the Yeti reacts, and a kind reply appears (no AI needed). */
+    fun checkIn(mood: Persona.Mood) {
+        moods = Moods.checkIn(moods, today(), mood)
+        moodStore.save(moods)
+        when (mood) {
+            Persona.Mood.SAD, Persona.Mood.STRESSED, Persona.Mood.TIRED -> WidgetBus.post("comfort")
+            Persona.Mood.HAPPY -> WidgetBus.post("celebrate")
+            else -> WidgetBus.post("success")
+        }
+        banner = Moods.checkInReply(mood)
     }
 
     private fun batteryInfo(): Pair<Int, Boolean> {
@@ -440,6 +552,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     fun regenerate() {
         if (status == Status.THINKING) return
         voice.stopSpeaking()
+        if (liveOn) { job?.cancel(); liveEnd() }
         job = viewModelScope.launch {
             val id = _conversationId.value ?: return@launch
             val last = db.messages().list(id).lastOrNull() ?: return@launch
@@ -461,6 +574,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     fun stopAll(exitModes: Boolean = true) {
         job?.cancel()
         job = null
+        liveEnd()
         voice.stopListening()
         voice.stopSpeaking()
         streamingText = null
@@ -482,6 +596,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     fun stopSpeaking() {
         voice.stopSpeaking()
+        if (liveOn) { liveMuted = true; live = null } // keep writing the answer, but stay quiet
         if (status == Status.SPEAKING) onSpeechDone()
     }
 
@@ -589,9 +704,11 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
                 status = Status.SPEAKING
                 voice.speak("Yes?", "ack") { listenOnce() }
             } else {
+                heardByVoice = true
                 send(rest)
             }
         } else {
+            heardByVoice = true
             send(text)
         }
     }
@@ -658,10 +775,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         return Regex("(?i)(" + words.joinToString("|") { Regex.escape(it) } + ")")
     }
 
-    private fun spokenForm(s: String) =
-        s.replace(Regex("```[\\s\\S]*?```"), " code block. ")
-            .replace(Regex("[*#`_>•]"), "")
-            .replace("\n", ". ")
+    private fun spokenForm(s: String) = SpeechText.clean(s)
 
     // ---------- settings helpers ----------
     fun update(change: (Settings) -> Settings) = store.update(change)

@@ -78,3 +78,22 @@ Offline smart skills: understood from speech or typing before the AI is asked, s
 - **Fun & games** (offline): flip a coin, roll a dice or an N-sided die, random number between two values, "pick between A or B", jokes (the Yeti laughs). Joke list is small and built in.
 - **Nepali/Hindi phrases for some skills**: timers and focus ("५ मिनेट टाइमर", "२५ मिनेट फोकस", "2 घण्टा टाइमर"), morning greetings for the briefing ("सुप्रभात", "शुभ प्रभात"), and battery ("बैटरी कति छ"). Devanagari digits are understood. Calculator, conversions, expenses and the shopping list are still English only.
 - **Yeti levels, XP, streak and badges**: +1 XP per message, +2 per expense, +5 per timer, +10 per finished task, +25 per focus session. Levels from Snow Pup to Yeti Legend, a daily-use streak, 8 badges, shown in a "Yeti level" panel on Home. Level-ups make the Yeti celebrate. Stored privately on the phone; no cloud sync or leaderboard.
+
+## Added in 3.7.0 (compile- and unit-test-verified only; NOT tested on a physical device)
+**Faster replies**
+- **Speaks while it writes**: speech starts after the first complete sentence instead of after the whole answer. Short sentences are merged so the voice is not asked for a new clip every few words; code blocks are never read out (the voice says "code block"). Works with both the Gemini voices and the phone voice; if the Gemini voice fails before anything is played, the phone voice takes over. Turn it off in Settings if it ever misbehaves. Sending a new message, or pressing stop, interrupts an answer that is still being written and spoken.
+- **Adaptive thinking**: quick messages (greetings, phone commands, short facts, voice questions) ask Gemini for light thinking (`thinkingLevel: "low"`), hard ones (code, maths, planning, long text) for deep thinking (`"high"`), the rest use the model default. Unverified on a real device: whether your chosen Gemini model accepts this field. If the API answers HTTP 400 the app drops the setting, remembers that for the model and carries on (one extra failed request, once).
+- **Instant small talk**: hello, thanks, good night, bye, how are you, who are you, praise are answered at once in English, Nepali or Hindi (Devanagari input gets a Nepali or Hindi reply), with no internet, no quota and no delay. Only whole short phrases match; anything with a real request goes to the AI.
+- **Quicker end-of-speech detection**: the recogniser is asked to finish after 1.0 to 1.3 s of silence instead of 1.5 to 1.8 s. Android's speech service may treat this only as a hint; very slow speakers could get cut off, so tell me if that happens.
+- The reply is only reported as "done" once the audio has really finished playing, so the mic does not hear the tail of its own voice.
+- Earlier in this round: the connection to Gemini is opened at app start, and the retry wait when Gemini is busy is shorter.
+- **Last reply** on Home shows how long the previous answer took to start ("Instant" for offline answers).
+
+**More intelligent and emotional**
+- **Mood awareness**: keywords in English, Nepali and Hindi (sad, stressed, tired, frustrated, happy) tell the AI how to respond for that one reply (gentle, calm, brief, direct, or celebrating). Keyword matching is simple and will miss many ways of saying the same thing. The Yeti looks sad and gentle, or celebrates.
+- **Mood journal** (new Mood panel on Home): tap how you feel (happy, okay, sad, stressed, tired, frustrated), see the last 7 days, and ask "how was my mood this week?" for a spoken summary with a kind closing line. Journal entries are stored privately on the phone and are not sent anywhere; only the current message's feeling is described to Gemini, as part of that reply's instructions, and your message itself goes to Gemini as always.
+- The AI is told whether you are speaking or typing: short spoken sentences with no markdown for voice, more detail for typing. It is also told to reason carefully on hard questions and to say when it is unsure.
+- The chat history sent to the AI is tidied (an interrupted answer can no longer leave two user messages in a row, which some models reject).
+- Accessibility: the Home animations hold still when Android's "Remove animations" setting is on.
+
+**Not verified**: none of this has run on a physical Redmi 12. Streaming speech timing, the Gemini `thinkingLevel` field and the effect of the shorter silence timeout are the parts most worth testing first.

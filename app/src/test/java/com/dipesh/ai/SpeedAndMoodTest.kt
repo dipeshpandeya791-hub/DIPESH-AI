@@ -119,7 +119,7 @@ class EffortTest {
 
     @Test fun apiValues() {
         assertEquals("low", Effort.Level.FAST.api)
-        assertNull(Effort.Level.BALANCED.api)
+        assertEquals("medium", Effort.Level.BALANCED.api)
         assertEquals("high", Effort.Level.DEEP.api)
     }
 }

@@ -97,3 +97,11 @@ Offline smart skills: understood from speech or typing before the AI is asked, s
 - Accessibility: the Home animations hold still when Android's "Remove animations" setting is on.
 
 **Not verified**: none of this has run on a physical Redmi 12. Streaming speech timing, the Gemini `thinkingLevel` field and the effect of the shorter silence timeout are the parts most worth testing first.
+
+## Added in 3.7.1: connection fixes and faster voice replies (compile- and unit-test-verified only; NOT tested on a physical device)
+- **"I couldn't reach my brain" now says why.** The generic message is replaced by a specific one (no server found, timeout, cannot connect, secure connection failed, connection dropped) with the technical reason in brackets.
+- **Automatic retry.** If the connection breaks before any answer arrives, the pool is cleared and the question is sent once more on a fresh connection. An answer that was already partly written is kept.
+- **IPv4 first, shorter idle connections.** Some phone networks hand out an IPv6 address that cannot reach Google; DNS now orders IPv4 first, connect timeout is 8 s and idle connections are dropped after 30 s.
+- **Test connection** (Settings, AI & API; also "check my internet" in chat) checks DNS, IPv4, IPv6, key and a tiny Gemini answer step by step and explains the result in plain words.
+- **Voice replies start sooner.** Spoken questions think lightly (`thinkingLevel` is always set; newer Gemini models think a lot when it is unset). If Gemini's voice has not produced its first sentence within 2.8 s, the phone's voice speaks instead (Gemini voice is skipped for 2 minutes). The connection is opened while the microphone is listening. Per-effort wait limits (20/30/60 s) replace one 90 s read timeout.
+- Not verifiable from the build sandbox: real Gemini latency. Use Test connection on the phone; it prints the time to the first word.

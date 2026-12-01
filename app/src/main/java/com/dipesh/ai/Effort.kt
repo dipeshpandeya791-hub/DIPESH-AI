@@ -3,10 +3,14 @@ package com.dipesh.ai
 /**
  * Picks how hard the AI should think about a message. Thinking longer gives better answers to hard problems
  * but delays the first word, so greetings, phone commands and quick facts use the lightest setting.
- * [Level.api] is the Gemini `thinkingLevel` value, or null to leave the model's own default.
+ * [Level.api] is the Gemini `thinkingLevel` value (newer Gemini models think a lot when it is left unset, which delays the first word, so it is always set); [Level.maxTokens]
+ * is the answer budget (thinking counts against it, so deep thinking needs more room); [Level.waitSec] is how
+ * long to wait for the answer to start before giving up on that connection and trying a fresh one.
  */
 object Effort {
-    enum class Level(val api: String?) { FAST("low"), BALANCED(null), DEEP("high") }
+    enum class Level(val api: String?, val maxTokens: Int, val waitSec: Int) {
+        FAST("low", 2048, 20), BALANCED("medium", 4096, 30), DEEP("high", 8192, 60)
+    }
 
     private val deepWords = Regex(
         "\\b(coding|python|kotlin|javascript|typescript|html|css|(my|this|that|the|some|a) (code|program|script|function)|" +
@@ -26,7 +30,10 @@ object Effort {
         val lower = t.lowercase()
         val words = t.split(Regex("\\s+")).size
         val marks = t.count { it == '.' || it == '?' || it == '!' || it == '।' }
-        if (deepWords.containsMatchIn(lower) || t.contains("```") || words > 60 || marks >= 5) return Level.DEEP
+        val deepHit = deepWords.containsMatchIn(lower) || t.contains("```")
+        // Someone talking to the assistant wants an answer now: a short spoken question never gets the slowest setting.
+        if (deepHit && voice && words <= 40 && marks < 5 && !t.contains("```")) return if (mode == Persona.Mode.BOSS) Level.FAST else Level.BALANCED
+        if (deepHit || words > 60 || marks >= 5) return Level.DEEP
         if (mode == Persona.Mode.BOSS) return Level.FAST
         if (mode == Persona.Mode.STUDY) return Level.BALANCED
         val reasoning = reasonWords.containsMatchIn(lower)
@@ -35,6 +42,9 @@ object Effort {
         return Level.FAST
     }
 }
+
+/** The `thinkingLevel` to send: spoken conversations think lightly unless the question is truly hard. */
+fun Effort.Level.thinkingFor(voice: Boolean): String? = if (voice && this != Effort.Level.DEEP) "low" else api
 
 /** Tidies the chat history before it is sent to the AI. */
 object ChatHistory {

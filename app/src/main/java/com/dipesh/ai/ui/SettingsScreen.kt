@@ -177,6 +177,10 @@ fun SettingsScreen(vm: AssistantViewModel, onRequestPermissions: (Array<String>)
                     ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 })
             }
+            if (vm.diagnosis.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(vm.diagnosis, style = MaterialTheme.typography.bodySmall, color = c.text)
+            }
             Spacer(Modifier.height(8.dp))
             Text(
                 "Keys are encrypted with the Android Keystore and never leave your phone except to call the AI provider you chose.",

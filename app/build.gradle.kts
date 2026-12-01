@@ -13,8 +13,8 @@ android {
         applicationId = "com.dipesh.ai"
         minSdk = 26
         targetSdk = 34
-        versionCode = 10
-        versionName = "3.7.0"
+        versionCode = 11
+        versionName = "3.7.1"
     }
 
     // Release signing: provide KEYSTORE_FILE / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD as

@@ -206,6 +206,8 @@ class Voice(private val context: Context) {
     @Volatile private var speakToken = 0
     @Volatile private var track: android.media.AudioTrack? = null
 
+    private val SLOW_FIRST_CLIP_MS = 2800L
+
     private fun naturalAvailable() = naturalEnabled && geminiKey.isNotBlank() && System.currentTimeMillis() >= naturalUntil
 
     /** Speech that can be fed piece by piece while the AI is still writing: [add] each chunk, then call [end] once. */
@@ -244,8 +246,9 @@ class Voice(private val context: Context) {
         private var ended = false
         private var playerDone = false
         private var fired = false
-        private var device: DeviceSpeaker? = null
+        @Volatile private var device: DeviceSpeaker? = null
         @Volatile private var played = false
+        @Volatile private var firstAddAt = 0L
 
         fun start() {
             Thread { fetch() }.apply { isDaemon = true }.start()
@@ -256,6 +259,7 @@ class Voice(private val context: Context) {
             if (text.isBlank()) return
             synchronized(lock) {
                 if (ended) return
+                if (firstAddAt == 0L) firstAddAt = System.currentTimeMillis()
                 all.append(text).append(' ')
                 val d = device
                 if (d != null) { d.add(text); return }
@@ -276,7 +280,7 @@ class Voice(private val context: Context) {
         private fun fetch() {
             try {
                 var idle = 0
-                while (token == speakToken) {
+                while (token == speakToken && device == null) {
                     val c = todo.poll(1, java.util.concurrent.TimeUnit.SECONDS)
                     if (c == null) { if (++idle > 180) break else continue }
                     idle = 0
@@ -302,11 +306,22 @@ class Voice(private val context: Context) {
                     .setBufferSizeInBytes(maxOf(min, 8192) * 4).setTransferMode(android.media.AudioTrack.MODE_STREAM).build()
                 track = at
                 at.play()
-                var idle = 0
+                var idleMs = 0L
                 while (token == speakToken) {
-                    val data = pcm.poll(1, java.util.concurrent.TimeUnit.SECONDS)
-                    if (data == null) { if (++idle > 180) break else continue }
-                    idle = 0
+                    val wait = if (played) 1000L else 150L
+                    val data = pcm.poll(wait, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    if (data == null) {
+                        // Gemini's voice can take several seconds to produce the first sentence. Rather than leave the
+                        // person in silence, say it with the phone's voice (and skip Gemini's voice for a short while).
+                        if (!played && firstAddAt != 0L && System.currentTimeMillis() - firstAddAt > SLOW_FIRST_CLIP_MS) {
+                            naturalUntil = System.currentTimeMillis() + 120_000
+                            fallBack()
+                            return
+                        }
+                        idleMs += wait
+                        if (idleMs > 180_000) break else continue
+                    }
+                    idleMs = 0
                     if (data === doneMark) break
                     if (data === failMark) {
                         if (!played) { fallBack(); return }

@@ -254,6 +254,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
             }
             localCommand(t, ack) {}; return
         }
+        if (image == null && com.dipesh.ai.net.Diagnostics.isRequest(t)) { testConnection(t); return }
         if (image == null) {
             if (Moods.isSummaryRequest(t)) { localCommand(t, Moods.summary(moods, today())) {}; return }
             val st = store.settings.value
@@ -674,6 +675,8 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun listenOnce() {
         status = Status.LISTENING
+        // Open the secure connection to Gemini while the person is still talking, so the question goes out at once.
+        viewModelScope.launch(Dispatchers.IO) { com.dipesh.ai.net.ApiClient.prewarm() }
         if (errorStreak < 3) hint = if (handsFree && !awaitingCommand && !voiceConversation) "Waiting for \"Hey Dipesh\"…" else "Listening…"
         voice.listen(
             onHeard = {
@@ -780,11 +783,39 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- settings helpers ----------
     fun update(change: (Settings) -> Settings) = store.update(change)
 
-    fun testConnection() {
+    /** Step-by-step result of the last connection test (shown in Settings); empty until one has run. */
+    var diagnosis by mutableStateOf("")
+        private set
+    private var testing = false
+
+    /** Checks each step between the phone and Gemini and reports which one fails. [spokenFor] is set when asked in chat. */
+    fun testConnection(spokenFor: String? = null) {
+        if (testing) return
+        testing = true
         banner = "Testing connection…"
+        diagnosis = "Testing…"
         viewModelScope.launch {
-            val r = brain.reply(listOf(ChatMsg("user", "Reply with just the word OK.")), null) {}
-            banner = if (r.isError) r.text else "Connected ✓"
+            val st = store.settings.value
+            val steps = withContext(Dispatchers.IO) {
+                if (st.provider == Store.GEMINI) com.dipesh.ai.net.Diagnostics.run(st.geminiKey, st.geminiModel)
+                else emptyList()
+            }
+            testing = false
+            if (steps.isEmpty()) {
+                // Other providers: one tiny question is the test.
+                val r = brain.reply(listOf(ChatMsg("user", "Reply with just the word OK.")), null) {}
+                diagnosis = if (r.isError) r.text else "Connected ✓"
+            } else {
+                diagnosis = com.dipesh.ai.net.Diagnostics.format(steps) + "\n\n" + com.dipesh.ai.net.Diagnostics.verdict(steps)
+            }
+            banner = if (steps.isNotEmpty() && steps.all { it.ok }) "Connected ✓" else "Connection problem. See Settings, AI & API."
+            if (spokenFor != null) {
+                val id = ensureConversation(spokenFor)
+                val now = System.currentTimeMillis()
+                db.messages().insert(MessageEntity(conversationId = id, role = "user", text = spokenFor, createdAt = now))
+                db.messages().insert(MessageEntity(conversationId = id, role = "assistant", text = diagnosis, createdAt = now + 1))
+                db.conversations().touch(id, now + 1)
+            }
         }
     }
 

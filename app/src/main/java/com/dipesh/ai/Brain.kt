@@ -2,6 +2,7 @@ package com.dipesh.ai
 
 import com.dipesh.ai.net.ApiClient
 import com.dipesh.ai.net.ApiError
+import com.dipesh.ai.net.NetErrors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -29,6 +30,8 @@ class Brain(private val store: Store, private val tools: Tools) {
     @Volatile var voice: Boolean = false
     /** Models that rejected the thinking setting; it is not sent to them again. */
     private val noThinking = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    /** Models that accept "low" and "high" but not "medium"; they get "low" straight away. */
+    private val noMedium = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     data class Result(val text: String, val isError: Boolean = false)
 
@@ -64,7 +67,7 @@ class Brain(private val store: Store, private val tools: Tools) {
             } catch (e: ApiError) {
                 Result(apiError(e.code, e.body, if (openai) "The AI server" else if (gemini) "Gemini" else "Claude"), true)
             } catch (e: IOException) {
-                Result("I couldn't reach my brain. Check your internet connection and try again.", true)
+                Result(NetErrors.explain(e, if (openai) "the AI server" else if (gemini) "Gemini" else "Claude"), true)
             } catch (e: Exception) {
                 Result("Something went wrong (${e.javaClass.simpleName}). Please try again.", true)
             }
@@ -92,29 +95,35 @@ class Brain(private val store: Store, private val tools: Tools) {
         // Light thinking for quick questions, deep thinking for hard ones (see Effort). Dropped automatically if a model rejects it.
         val preferred = model
         val effort = Effort.choose(history.lastOrNull { it.role == "user" }?.text.orEmpty(), mode, voice, image != null)
-        var thinking: String? = if (preferred in noThinking) null else effort.api
+        var thinking: String? = when {
+            preferred in noThinking -> null
+            effort.thinkingFor(voice) == "medium" && preferred in noMedium -> "low"
+            else -> effort.thinkingFor(voice)
+        }
         fun build(): String = JSONObject()
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
             .put("contents", contents)
             .apply {
                 if (withTools) put("tools", JSONArray().put(JSONObject().put("functionDeclarations", tools.geminiDeclarations(recentUserText(history)))))
             }
-            .put("generationConfig", JSONObject().put("maxOutputTokens", 2048).apply {
+            .put("generationConfig", JSONObject().put("maxOutputTokens", effort.maxTokens).apply {
                 thinking?.let { put("thinkingConfig", JSONObject().put("thinkingLevel", it)) }
             })
             .toString()
 
         // A rejected setting must never break chatting: drop the thinking level first, then the tool list.
-        suspend fun openWithFallbacks(): Pair<ResponseBody, String> {
+        suspend fun openWithFallbacks(waitSec: Int): Pair<ResponseBody, String> {
             var droppedThinking = false
             while (true) {
                 try {
-                    val opened = openStream(build(), model)
+                    val opened = openStream(build(), model, waitSec)
                     if (droppedThinking && withTools) noThinking.add(preferred) // only the thinking setting was in the way
                     return opened
                 } catch (e: ApiError) {
                     when {
                         e.code != 400 -> throw e
+                        thinking == "medium" -> { thinking = "low"; noMedium.add(preferred) }
+                        thinking == "high" -> thinking = "low"
                         thinking != null -> { thinking = null; droppedThinking = true }
                         withTools -> withTools = false
                         else -> throw e
@@ -123,37 +132,56 @@ class Brain(private val store: Store, private val tools: Tools) {
             }
         }
 
-        repeat(12) {
-            val (stream, used) = openWithFallbacks()
-            model = used
-            onText("")
+        repeat(12) { turn ->
+            // Later turns follow a tool call and carry more text, so they get a little longer before giving up.
+            val waitSec = if (turn == 0) effort.waitSec else maxOf(effort.waitSec, 40)
+            var modelParts = JSONArray()
+            var calls = ArrayList<JSONObject>()
+            var shown = StringBuilder()
+            var retried = false
+            while (true) {
+                val (stream, used) = openWithFallbacks(waitSec)
+                model = used
+                onText("")
 
-            val modelParts = JSONArray()
-            val calls = ArrayList<JSONObject>()
-            val shown = StringBuilder()
-            stream.use { responseBody ->
-                val source = responseBody.source()
-                while (true) {
-                    currentCoroutineContext().ensureActive()
-                    val line = source.readUtf8Line() ?: break
-                    if (!line.startsWith("data:")) continue
-                    val data = line.substring(5).trim()
-                    if (data.isEmpty() || data == "[DONE]") continue
-                    val parts = JSONObject(data).optJSONArray("candidates")?.optJSONObject(0)
-                        ?.optJSONObject("content")?.optJSONArray("parts") ?: continue
-                    for (i in 0 until parts.length()) {
-                        val p = parts.getJSONObject(i)
-                        modelParts.put(p)
-                        val fc = p.optJSONObject("functionCall")
-                        if (fc != null) {
-                            calls.add(fc)
-                        } else if (!p.optBoolean("thought", false)) {
-                            val t = p.optString("text")
-                            if (t.isNotEmpty()) {
-                                shown.append(t)
-                                onText(shown.toString())
+                modelParts = JSONArray()
+                calls = ArrayList()
+                shown = StringBuilder()
+                try {
+                    stream.use { responseBody ->
+                        val source = responseBody.source()
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val line = source.readUtf8Line() ?: break
+                            if (!line.startsWith("data:")) continue
+                            val data = line.substring(5).trim()
+                            if (data.isEmpty() || data == "[DONE]") continue
+                            val parts = JSONObject(data).optJSONArray("candidates")?.optJSONObject(0)
+                                ?.optJSONObject("content")?.optJSONArray("parts") ?: continue
+                            for (i in 0 until parts.length()) {
+                                val p = parts.getJSONObject(i)
+                                modelParts.put(p)
+                                val fc = p.optJSONObject("functionCall")
+                                if (fc != null) {
+                                    calls.add(fc)
+                                } else if (!p.optBoolean("thought", false)) {
+                                    val t = p.optString("text")
+                                    if (t.isNotEmpty()) {
+                                        shown.append(t)
+                                        onText(shown.toString())
+                                    }
+                                }
                             }
                         }
+                    }
+                    break
+                } catch (e: IOException) {
+                    when {
+                        // The connection broke after the answer had started: keep what was already said.
+                        calls.isEmpty() && shown.isNotBlank() -> break
+                        // Nothing had arrived yet: a pooled connection that looked alive was dead. Try once on a fresh one.
+                        calls.isEmpty() && !retried -> { retried = true; ApiClient.resetConnections() }
+                        else -> throw e
                     }
                 }
             }
@@ -179,14 +207,26 @@ class Brain(private val store: Store, private val tools: Tools) {
         return Result("I got stuck in a loop. Please try again.", true)
     }
 
-    /** Opens a streaming response, retrying when overloaded and falling back to other Gemini models. */
-    private suspend fun openStream(body: String, preferred: String): Pair<ResponseBody, String> {
+    /**
+     * Opens a streaming response, retrying when overloaded and falling back to other Gemini models.
+     * A connection that fails before any answer arrives is retried once on a brand-new connection.
+     */
+    private suspend fun openStream(body: String, preferred: String, waitSec: Int): Pair<ResponseBody, String> {
         val models = listOf(preferred, "gemini-3.6-flash", "gemini-2.5-flash").distinct()
         var lastCode = 0
         var lastBody = ""
+        var netRetried = false
         for (m in models) {
             for (attempt in 0 until 3) {
-                val r = ApiClient.gemini.stream(m, "sse", store.geminiKey, ApiClient.jsonBody(body))
+                val r = try {
+                    ApiClient.gemini.stream(m, "sse", store.geminiKey, ApiClient.jsonBody(body), waitSec)
+                } catch (e: IOException) {
+                    if (netRetried) throw e
+                    netRetried = true
+                    ApiClient.resetConnections()
+                    delay(250)
+                    continue
+                }
                 if (r.isSuccessful) {
                     val b = r.body()
                     if (b != null) return b to m

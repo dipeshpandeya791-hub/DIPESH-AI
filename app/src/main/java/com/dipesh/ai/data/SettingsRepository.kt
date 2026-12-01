@@ -49,6 +49,7 @@ class SettingsRepository(private val context: Context, private val scope: Corout
         val GEMINI_KEY = stringPreferencesKey("gemini_key_enc")
         val CLAUDE_KEY = stringPreferencesKey("claude_key_enc")
         val GEMINI_MODEL = stringPreferencesKey("gemini_model")
+        val MODEL_V371 = booleanPreferencesKey("gemini_model_v371")
         val CLAUDE_MODEL = stringPreferencesKey("claude_model")
         val CITY = stringPreferencesKey("city")
         val LANGUAGE = stringPreferencesKey("language")
@@ -85,7 +86,7 @@ class SettingsRepository(private val context: Context, private val scope: Corout
                 provider = this[PROVIDER] ?: d.provider,
                 geminiKey = SecretBox.decrypt(this[GEMINI_KEY] ?: ""),
                 claudeKey = SecretBox.decrypt(this[CLAUDE_KEY] ?: ""),
-                geminiModel = this[GEMINI_MODEL] ?: d.geminiModel,
+                geminiModel = ModelMigration.pick(this[GEMINI_MODEL], this[MODEL_V371] == true, d.geminiModel),
                 claudeModel = this[CLAUDE_MODEL] ?: d.claudeModel,
                 city = this[CITY] ?: d.city,
                 language = this[LANGUAGE] ?: d.language,
@@ -123,6 +124,7 @@ class SettingsRepository(private val context: Context, private val scope: Corout
             this[GEMINI_KEY] = SecretBox.encrypt(s.geminiKey)
             this[CLAUDE_KEY] = SecretBox.encrypt(s.claudeKey)
             this[GEMINI_MODEL] = s.geminiModel
+            this[MODEL_V371] = true
             this[CLAUDE_MODEL] = s.claudeModel
             this[CITY] = s.city
             this[LANGUAGE] = s.language

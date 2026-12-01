@@ -32,6 +32,8 @@ class Brain(private val store: Store, private val tools: Tools) {
     private val noThinking = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     /** Models that accept "low" and "high" but not "medium"; they get "low" straight away. */
     private val noMedium = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    /** Models that answered "overloaded" recently, with the time until which they go to the back of the line. */
+    private val busyUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     data class Result(val text: String, val isError: Boolean = false)
 
@@ -92,44 +94,79 @@ class Brain(private val store: Store, private val tools: Tools) {
         val system = systemPrompt()
 
         var withTools = true
-        // Light thinking for quick questions, deep thinking for hard ones (see Effort). Dropped automatically if a model rejects it.
+        // Light thinking for quick questions, deep thinking for hard ones (see Effort / Thinking). A model that rejects the
+        // setting gets it dropped, and a model that is overloaded is skipped (see open).
         val preferred = model
         val effort = Effort.choose(history.lastOrNull { it.role == "user" }?.text.orEmpty(), mode, voice, image != null)
-        var thinking: String? = when {
-            preferred in noThinking -> null
-            effort.thinkingFor(voice) == "medium" && preferred in noMedium -> "low"
-            else -> effort.thinkingFor(voice)
-        }
-        fun build(): String = JSONObject()
+        fun build(m: String, dropThinking: Boolean, lowOnly: Boolean): String = JSONObject()
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
             .put("contents", contents)
             .apply {
                 if (withTools) put("tools", JSONArray().put(JSONObject().put("functionDeclarations", tools.geminiDeclarations(recentUserText(history)))))
             }
             .put("generationConfig", JSONObject().put("maxOutputTokens", effort.maxTokens).apply {
-                thinking?.let { put("thinkingConfig", JSONObject().put("thinkingLevel", it)) }
+                if (!dropThinking && m !in noThinking) {
+                    val (field, value) = Thinking.config(m, effort, voice, lowOnly || m in noMedium)
+                    put("thinkingConfig", JSONObject().put(field, value))
+                }
             })
             .toString()
 
-        // A rejected setting must never break chatting: drop the thinking level first, then the tool list.
-        suspend fun openWithFallbacks(waitSec: Int): Pair<ResponseBody, String> {
-            var droppedThinking = false
-            while (true) {
-                try {
-                    val opened = openStream(build(), model, waitSec)
-                    if (droppedThinking && withTools) noThinking.add(preferred) // only the thinking setting was in the way
-                    return opened
-                } catch (e: ApiError) {
-                    when {
-                        e.code != 400 -> throw e
-                        thinking == "medium" -> { thinking = "low"; noMedium.add(preferred) }
-                        thinking == "high" -> thinking = "low"
-                        thinking != null -> { thinking = null; droppedThinking = true }
-                        withTools -> withTools = false
-                        else -> throw e
+        /**
+         * Opens the answer stream. Models are tried in order (an overloaded one goes to the back for a while), and each model
+         * gets its own settings: a rejected thinking setting is dropped, then the tool list. An overloaded model (503 or 429)
+         * is not retried, because waiting rarely helps and every try can take seconds: the next model answers instead.
+         */
+        suspend fun open(waitSec: Int): Pair<ResponseBody, String> {
+            val now = System.currentTimeMillis()
+            val chain = Models.chain(preferred).sortedBy { (busyUntil[it] ?: 0L) > now } // stable: busy ones last
+            var lastCode = 0
+            var lastBody = ""
+            var netRetried = false
+            for (m in chain) {
+                var dropThinking = false
+                var lowOnly = false
+                var retried = false
+                var guard = 0
+                while (guard++ < 6) {
+                    val r = try {
+                        ApiClient.gemini.stream(m, "sse", store.geminiKey, ApiClient.jsonBody(build(m, dropThinking, lowOnly)), waitSec)
+                    } catch (e: IOException) {
+                        if (netRetried) throw e
+                        netRetried = true
+                        ApiClient.resetConnections()
+                        delay(250)
+                        continue
+                    }
+                    if (r.isSuccessful) {
+                        val b = r.body()
+                        if (b != null) {
+                            busyUntil.remove(m)
+                            if (dropThinking && withTools) noThinking.add(m) // only the thinking setting was in the way
+                            return b to m
+                        }
+                    }
+                    lastCode = r.code()
+                    lastBody = r.errorBody()?.string().orEmpty()
+                    when (lastCode) {
+                        400 -> when {
+                            !lowOnly && !dropThinking && Thinking.config(m, effort, voice).second.let { it == "medium" || it == "high" } -> { lowOnly = true; noMedium.add(m) }
+                            !dropThinking -> dropThinking = true
+                            withTools -> withTools = false
+                            else -> break // this model cannot take the request: try the next one
+                        }
+                        401, 403 -> throw ApiError(lastCode, lastBody) // the key is the problem; other models will not help
+                        429, 503 -> { busyUntil[m] = System.currentTimeMillis() + Models.BUSY_MS; break }
+                        500, 502, 504 -> {
+                            if (retried) { busyUntil[m] = System.currentTimeMillis() + 60_000; break }
+                            retried = true
+                            delay(400)
+                        }
+                        else -> break // 404 (unknown model) and the rest: next model
                     }
                 }
             }
+            throw ApiError(lastCode, lastBody)
         }
 
         repeat(12) { turn ->
@@ -140,7 +177,7 @@ class Brain(private val store: Store, private val tools: Tools) {
             var shown = StringBuilder()
             var retried = false
             while (true) {
-                val (stream, used) = openWithFallbacks(waitSec)
+                val (stream, used) = open(waitSec)
                 model = used
                 onText("")
 
@@ -205,41 +242,6 @@ class Brain(private val store: Store, private val tools: Tools) {
             contents.put(JSONObject().put("role", "user").put("parts", results))
         }
         return Result("I got stuck in a loop. Please try again.", true)
-    }
-
-    /**
-     * Opens a streaming response, retrying when overloaded and falling back to other Gemini models.
-     * A connection that fails before any answer arrives is retried once on a brand-new connection.
-     */
-    private suspend fun openStream(body: String, preferred: String, waitSec: Int): Pair<ResponseBody, String> {
-        val models = listOf(preferred, "gemini-3.6-flash", "gemini-2.5-flash").distinct()
-        var lastCode = 0
-        var lastBody = ""
-        var netRetried = false
-        for (m in models) {
-            for (attempt in 0 until 3) {
-                val r = try {
-                    ApiClient.gemini.stream(m, "sse", store.geminiKey, ApiClient.jsonBody(body), waitSec)
-                } catch (e: IOException) {
-                    if (netRetried) throw e
-                    netRetried = true
-                    ApiClient.resetConnections()
-                    delay(250)
-                    continue
-                }
-                if (r.isSuccessful) {
-                    val b = r.body()
-                    if (b != null) return b to m
-                }
-                lastCode = r.code()
-                lastBody = r.errorBody()?.string().orEmpty()
-                val busy = lastCode == 429 || lastCode == 500 || lastCode == 502 || lastCode == 503 || lastCode == 504
-                if (!busy) break
-                delay(700L * (attempt + 1))
-            }
-            if (lastCode == 400 || lastCode == 401 || lastCode == 403) break
-        }
-        throw ApiError(lastCode, lastBody)
     }
 
     // ---------------- Anthropic Claude ----------------

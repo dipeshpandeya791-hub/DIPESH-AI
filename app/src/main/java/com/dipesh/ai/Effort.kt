@@ -46,6 +46,29 @@ object Effort {
 /** The `thinkingLevel` to send: spoken conversations think lightly unless the question is truly hard. */
 fun Effort.Level.thinkingFor(voice: Boolean): String? = if (voice && this != Effort.Level.DEEP) "low" else api
 
+/**
+ * How to ask each Gemini family for the right amount of thinking. Gemini 3 takes a named level; Gemini 2.5 takes a
+ * token budget instead (and rejects the level). [lowOnly] is set for models that rejected "medium" or "high".
+ */
+object Thinking {
+    /** The (field name, value) to put inside `thinkingConfig`, value being a String level or an Int budget. */
+    fun config(model: String, level: Effort.Level, voice: Boolean, lowOnly: Boolean = false): Pair<String, Any> {
+        val m = model.lowercase()
+        if (m.contains("gemini-2.5")) {
+            val light = voice && level != Effort.Level.DEEP
+            val min = if (m.contains("pro")) 128 else 0 // the Pro model cannot switch thinking off
+            val budget = when {
+                light || level == Effort.Level.FAST -> min
+                level == Effort.Level.BALANCED -> 1024
+                else -> 8192
+            }
+            return "thinkingBudget" to budget
+        }
+        val wanted = level.thinkingFor(voice) ?: "low"
+        return "thinkingLevel" to (if (lowOnly && wanted != "low") "low" else wanted)
+    }
+}
+
 /** Tidies the chat history before it is sent to the AI. */
 object ChatHistory {
     /**
@@ -61,4 +84,14 @@ object ChatHistory {
         }
         return out
     }
+}
+
+/** Which Gemini models to try, in order. */
+object Models {
+    /** How long an overloaded model goes to the back of the line. */
+    const val BUSY_MS = 10 * 60_000L
+
+    /** The chosen model first, then steady, widely available ones. */
+    fun chain(preferred: String): List<String> =
+        listOf(preferred.trim(), "gemini-2.5-flash", "gemini-3.6-flash", "gemini-2.5-flash-lite").filter { it.isNotEmpty() }.distinct()
 }

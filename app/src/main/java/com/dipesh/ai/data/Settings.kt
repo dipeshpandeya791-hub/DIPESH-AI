@@ -37,8 +37,19 @@ data class Settings(
     val geminiTtsModel: String = "gemini-2.5-flash-preview-tts"
 ) {
     companion object {
-        const val DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+        const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
         const val DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-5"
         const val DEFAULT_WAKE = "dipesh, arena, arina, deepesh, दिपेश, एरीना"
+    }
+}
+
+/** Version 3.7.1 moved the default model from the often-busy "gemini-3.8-flash" to a steadier one; phones that only ever had the old default move once. */
+object ModelMigration {
+    const val OLD_DEFAULT = "gemini-3.8-flash"
+
+    fun pick(stored: String?, alreadyMigrated: Boolean, default: String): String = when {
+        stored.isNullOrBlank() -> default
+        !alreadyMigrated && stored == OLD_DEFAULT -> default
+        else -> stored
     }
 }

@@ -110,3 +110,40 @@ class VoiceSpeedTest {
         assertTrue(Effort.Level.FAST.waitSec < Effort.Level.DEEP.waitSec)
     }
 }
+
+class ModelFallbackTest {
+    @Test fun chainStartsWithTheChosenModelAndHasNoDuplicates() {
+        assertEquals(listOf("gemini-3.8-flash", "gemini-2.5-flash", "gemini-3.6-flash", "gemini-2.5-flash-lite"), Models.chain("gemini-3.8-flash"))
+        assertEquals(listOf("gemini-2.5-flash", "gemini-3.6-flash", "gemini-2.5-flash-lite"), Models.chain(" gemini-2.5-flash "))
+        assertEquals(4, Models.chain("my-custom-model").size)
+    }
+
+    @Test fun gemini25UsesATokenBudgetAndGemini3UsesALevel() {
+        assertEquals("thinkingBudget" to 0, Thinking.config("gemini-2.5-flash", Effort.Level.FAST, voice = false))
+        assertEquals("thinkingBudget" to 1024, Thinking.config("gemini-2.5-flash", Effort.Level.BALANCED, voice = false))
+        assertEquals("thinkingBudget" to 0, Thinking.config("gemini-2.5-flash", Effort.Level.BALANCED, voice = true))
+        assertEquals("thinkingBudget" to 8192, Thinking.config("gemini-2.5-flash", Effort.Level.DEEP, voice = true))
+        assertEquals("thinkingBudget" to 128, Thinking.config("gemini-2.5-pro", Effort.Level.FAST, voice = false))
+        assertEquals("thinkingLevel" to "medium", Thinking.config("gemini-3.8-flash", Effort.Level.BALANCED, voice = false))
+        assertEquals("thinkingLevel" to "low", Thinking.config("gemini-3.8-flash", Effort.Level.BALANCED, voice = true))
+        assertEquals("thinkingLevel" to "low", Thinking.config("gemini-3.8-flash", Effort.Level.DEEP, voice = false, lowOnly = true))
+    }
+
+    @Test fun oldDefaultMovesOnceAndChoicesAreKept() {
+        val d = "gemini-2.5-flash"
+        assertEquals(d, com.dipesh.ai.data.ModelMigration.pick(null, false, d))
+        assertEquals(d, com.dipesh.ai.data.ModelMigration.pick("gemini-3.8-flash", false, d))
+        assertEquals("gemini-3.8-flash", com.dipesh.ai.data.ModelMigration.pick("gemini-3.8-flash", true, d))
+        assertEquals("gemini-2.5-flash-lite", com.dipesh.ai.data.ModelMigration.pick("gemini-2.5-flash-lite", false, d))
+    }
+
+    @Test fun verdictExplainsAnOverloadedModelWhenABackupWorks() {
+        fun st(code: String, ok: Boolean, detail: String = "", name: String = code) = Diagnostics.Step(name, ok, 100, detail, code)
+        val v = Diagnostics.verdict(listOf(
+            st("dns", true), st("key", true),
+            st("answer", false, "HTTP 503: busy", "Gemini answer (gemini-3.8-flash)"),
+            st("alt", true, "ok", "Backup model (gemini-2.5-flash)")
+        ))
+        assertTrue(v, v.contains("overloaded") && v.contains("gemini-2.5-flash"))
+    }
+}

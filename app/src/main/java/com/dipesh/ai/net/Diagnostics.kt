@@ -1,5 +1,7 @@
 package com.dipesh.ai.net
 
+import com.dipesh.ai.Models
+
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -71,26 +73,39 @@ object Diagnostics {
         steps += Step("Secure connection and key", keyCheck.first, keyCheck.second, keyCheck.third, "key")
         if (!keyCheck.first) return steps
 
-        val first = longArrayOf(-1L)
-        val total = timed {
-            val body = JSONObject()
-                .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", "Reply with just the word OK.")))))
-                .put("generationConfig", JSONObject().put("maxOutputTokens", 64))
-                .toString()
-            val req = Request.Builder().url("https://$HOST/v1beta/models/${model.trim()}:streamGenerateContent?alt=sse")
-                .header("x-goog-api-key", key).post(ApiClient.jsonBody(body)).build()
-            val t0 = System.nanoTime()
-            ApiClient.okHttp.newBuilder().readTimeout(30, java.util.concurrent.TimeUnit.SECONDS).build().newCall(req).execute().use { r ->
-                if (!r.isSuccessful) return@timed false to "HTTP ${r.code}: ${errorText(r.body?.string().orEmpty())}"
-                val source = r.body!!.source()
-                while (true) {
-                    val line = source.readUtf8Line() ?: break
-                    if (line.startsWith("data:") && first[0] < 0) first[0] = (System.nanoTime() - t0) / 1_000_000
+        fun answerStep(m: String, code: String, label: String): Step {
+            val first = longArrayOf(-1L)
+            val total = timed {
+                val body = JSONObject()
+                    .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", "Reply with just the word OK.")))))
+                    .put("generationConfig", JSONObject().put("maxOutputTokens", 64))
+                    .toString()
+                val req = Request.Builder().url("https://$HOST/v1beta/models/${m.trim()}:streamGenerateContent?alt=sse")
+                    .header("x-goog-api-key", key).post(ApiClient.jsonBody(body)).build()
+                val t0 = System.nanoTime()
+                ApiClient.okHttp.newBuilder().readTimeout(30, java.util.concurrent.TimeUnit.SECONDS).build().newCall(req).execute().use { r ->
+                    if (!r.isSuccessful) return@timed false to "HTTP ${r.code}: ${errorText(r.body?.string().orEmpty())}"
+                    val source = r.body!!.source()
+                    while (true) {
+                        val line = source.readUtf8Line() ?: break
+                        if (line.startsWith("data:") && first[0] < 0) first[0] = (System.nanoTime() - t0) / 1_000_000
+                    }
+                    true to if (first[0] >= 0) "first words after ${first[0]} ms" else "no words came back"
                 }
-                true to if (first[0] >= 0) "first words after ${first[0]} ms" else "no words came back"
+            }
+            return Step("$label ($m)", total.first && first[0] >= 0, total.second, total.third, code)
+        }
+
+        val main = answerStep(model, "answer", "Gemini answer")
+        steps += main
+        // The chosen model can be overloaded or unknown while others work: find one that answers, as chat will.
+        if (!main.ok && Regex("HTTP (404|429|500|502|503|504)").containsMatchIn(main.detail)) {
+            for (alt in Models.chain(model).drop(1).take(2)) {
+                val s = answerStep(alt, "alt", "Backup model")
+                steps += s
+                if (s.ok) break
             }
         }
-        steps += Step("Gemini answer ($model)", total.first && first[0] >= 0, total.second, total.third, "answer")
         return steps
     }
 
@@ -109,13 +124,17 @@ object Diagnostics {
     /** What the results mean, in one or two sentences. */
     fun verdict(steps: List<Step>): String {
         fun step(code: String) = steps.firstOrNull { it.code == code }
-        val dns = step("dns"); val v4 = step("v4"); val v6 = step("v6"); val key = step("key"); val answer = step("answer")
+        val alt = step("alt"); val dns = step("dns"); val v4 = step("v4"); val v6 = step("v6"); val key = step("key"); val answer = step("answer")
         return when {
             dns != null && !dns.ok -> "Your phone can't find Google's server. Check Wi-Fi or mobile data, and set Private DNS (Settings, Connection) to Automatic or Off."
             v4 != null && !v4.ok && (v6 == null || !v6.ok) -> "Your phone found Google but cannot connect to it. Another network, or turning off a VPN or ad blocker, usually fixes this."
             key != null && !key.ok && key.detail.startsWith("no Gemini key") -> "Add your Gemini API key in Settings, AI & API (a free key is at aistudio.google.com/apikey)."
             key != null && !key.ok && (key.detail.contains("HTTP 400") || key.detail.contains("HTTP 403") || key.detail.contains("HTTP 401")) -> "Google rejected the API key. Paste the key again, or make a new free one at aistudio.google.com/apikey."
             key != null && !key.ok -> "The secure connection or key check failed: ${key.detail}. Check the phone's date and time (set to automatic) and turn off any VPN or proxy."
+            answer != null && !answer.ok && alt != null && alt.ok && Regex("HTTP (429|500|502|503|504)").containsMatchIn(answer.detail) ->
+                "Google says your chosen model is overloaded right now (${answer.detail.substringBefore(":")}). That is on Google's side. DIPESH AI now switches to ${alt.name.substringAfter("(").trimEnd(')')} by itself, so chat keeps working. For the steadiest speed, set the Gemini model to that name in Settings."
+            answer != null && !answer.ok && alt != null && alt.ok && answer.detail.contains("HTTP 404") ->
+                "Gemini does not know the model name you set. Set the Gemini model to ${alt.name.substringAfter("(").trimEnd(')')} in Settings, AI & API."
             answer != null && !answer.ok && answer.detail.contains("HTTP 404") -> "Gemini does not know that model name. Open Settings, AI & API and set the Gemini model to gemini-2.5-flash."
             answer != null && !answer.ok && answer.detail.contains("HTTP 429") -> "The free Gemini limit is used up for now. Wait a minute and try again."
             answer != null && !answer.ok -> "The connection and key work, but the model failed: ${answer.detail}"

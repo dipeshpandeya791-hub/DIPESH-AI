@@ -166,6 +166,12 @@ fun SettingsScreen(vm: AssistantViewModel, onRequestPermissions: (Array<String>)
             GlassTextField(gKey, { gKey = it; vm.update { st -> st.copy(geminiKey = it.trim()) } }, "Gemini API key", password = true)
             Spacer(Modifier.height(10.dp))
             GlassTextField(gModel, { gModel = it; vm.update { st -> st.copy(geminiModel = it.trim().ifEmpty { Settings.DEFAULT_GEMINI_MODEL }) } }, "Gemini model")
+            Spacer(Modifier.height(6.dp))
+            ChipRow {
+                listOf("gemini-2.5-flash" to "2.5 Flash (steady)", "gemini-2.5-flash-lite" to "2.5 Flash-Lite (fastest)", "gemini-3.8-flash" to "3.8 Flash (newest, often busy)").forEach { (v, l) ->
+                    GlassChip(l, gModel == v, { gModel = v; vm.update { st -> st.copy(geminiModel = v) } })
+                }
+            }
             Spacer(Modifier.height(10.dp))
             GlassTextField(cKey, { cKey = it; vm.update { st -> st.copy(claudeKey = it.trim()) } }, "Anthropic API key (optional)", password = true)
             Spacer(Modifier.height(10.dp))

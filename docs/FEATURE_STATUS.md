@@ -105,3 +105,10 @@ Offline smart skills: understood from speech or typing before the AI is asked, s
 - **Test connection** (Settings, AI & API; also "check my internet" in chat) checks DNS, IPv4, IPv6, key and a tiny Gemini answer step by step and explains the result in plain words.
 - **Voice replies start sooner.** Spoken questions think lightly (`thinkingLevel` is always set; newer Gemini models think a lot when it is unset). If Gemini's voice has not produced its first sentence within 2.8 s, the phone's voice speaks instead (Gemini voice is skipped for 2 minutes). The connection is opened while the microphone is listening. Per-effort wait limits (20/30/60 s) replace one 90 s read timeout.
 - Not verifiable from the build sandbox: real Gemini latency. Use Test connection on the phone; it prints the time to the first word.
+
+## Added in 3.7.2: busy-model fix (compile- and unit-test-verified only; NOT tested on a physical device)
+- Found with Test connection on a real phone: network and key were fine, but `gemini-3.8-flash` answered HTTP 503 "high demand" (Google's side).
+- Earlier fallback bug fixed: the backup models received the Gemini-3-only `thinkingLevel` setting, rejected it (400) and the chain restarted from the busy model. Each model now gets its own thinking setting (Gemini 2.5 uses `thinkingBudget`; Gemini 3 uses `thinkingLevel`).
+- A model that answers 503/429 is not retried: the next one answers at once (gemini-2.5-flash, gemini-3.6-flash, gemini-2.5-flash-lite) and the busy model goes to the back of the line for 10 minutes. 500/502/504 get one quick retry.
+- Default model is now `gemini-2.5-flash`; a phone that only ever had the old default moves to it once. Chips under the model box: steady / fastest / newest.
+- Test connection tries backup models when the chosen one fails and says which one works.

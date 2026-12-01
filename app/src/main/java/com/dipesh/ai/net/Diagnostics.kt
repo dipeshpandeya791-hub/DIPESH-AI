@@ -98,9 +98,11 @@ object Diagnostics {
 
         val main = answerStep(model, "answer", "Gemini answer")
         steps += main
-        // The chosen model can be overloaded or unknown while others work: find one that answers, as chat will.
+        // The chosen model can be overloaded or retired while others work: find one that answers, as chat will.
         if (!main.ok && Regex("HTTP (404|429|500|502|503|504)").containsMatchIn(main.detail)) {
-            for (alt in Models.chain(model).drop(1).take(2)) {
+            val listed = ModelCatalog.fetch(key)
+            if (listed.isNotEmpty()) steps += Step("Models your key can use", true, 0, listed.take(5).joinToString(", "), "models")
+            for (alt in (listed + Models.chain(model)).filter { it != model.trim() }.distinct().take(4)) {
                 val s = answerStep(alt, "alt", "Backup model")
                 steps += s
                 if (s.ok) break
@@ -108,6 +110,10 @@ object Diagnostics {
         }
         return steps
     }
+
+    /** The backup model that answered in [steps], if the chosen one did not. */
+    fun workingAlternative(steps: List<Step>): String? =
+        steps.firstOrNull { it.code == "alt" && it.ok }?.name?.substringAfter("(", "")?.trimEnd(')')?.takeIf { it.isNotBlank() }
 
     private fun errorText(body: String): String = try {
         JSONObject(body).getJSONObject("error").getString("message").take(100)
@@ -124,7 +130,7 @@ object Diagnostics {
     /** What the results mean, in one or two sentences. */
     fun verdict(steps: List<Step>): String {
         fun step(code: String) = steps.firstOrNull { it.code == code }
-        val alt = step("alt"); val dns = step("dns"); val v4 = step("v4"); val v6 = step("v6"); val key = step("key"); val answer = step("answer")
+        val alt = steps.firstOrNull { it.code == "alt" && it.ok }; val dns = step("dns"); val v4 = step("v4"); val v6 = step("v6"); val key = step("key"); val answer = step("answer")
         return when {
             dns != null && !dns.ok -> "Your phone can't find Google's server. Check Wi-Fi or mobile data, and set Private DNS (Settings, Connection) to Automatic or Off."
             v4 != null && !v4.ok && (v6 == null || !v6.ok) -> "Your phone found Google but cannot connect to it. Another network, or turning off a VPN or ad blocker, usually fixes this."
@@ -134,7 +140,7 @@ object Diagnostics {
             answer != null && !answer.ok && alt != null && alt.ok && Regex("HTTP (429|500|502|503|504)").containsMatchIn(answer.detail) ->
                 "Google says your chosen model is overloaded right now (${answer.detail.substringBefore(":")}). That is on Google's side. DIPESH AI now switches to ${alt.name.substringAfter("(").trimEnd(')')} by itself, so chat keeps working. For the steadiest speed, set the Gemini model to that name in Settings."
             answer != null && !answer.ok && alt != null && alt.ok && answer.detail.contains("HTTP 404") ->
-                "Gemini does not know the model name you set. Set the Gemini model to ${alt.name.substringAfter("(").trimEnd(')')} in Settings, AI & API."
+                "Google no longer offers the model you set to this key. DIPESH AI switches to ${alt.name.substringAfter("(").trimEnd(')')} by itself, and Settings now uses it."
             answer != null && !answer.ok && answer.detail.contains("HTTP 404") -> "Gemini does not know that model name. Open Settings, AI & API and set the Gemini model to gemini-2.5-flash."
             answer != null && !answer.ok && answer.detail.contains("HTTP 429") -> "The free Gemini limit is used up for now. Wait a minute and try again."
             answer != null && !answer.ok -> "The connection and key work, but the model failed: ${answer.detail}"

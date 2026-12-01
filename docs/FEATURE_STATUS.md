@@ -112,3 +112,10 @@ Offline smart skills: understood from speech or typing before the AI is asked, s
 - A model that answers 503/429 is not retried: the next one answers at once (gemini-2.5-flash, gemini-3.6-flash, gemini-2.5-flash-lite) and the busy model goes to the back of the line for 10 minutes. 500/502/504 get one quick retry.
 - Default model is now `gemini-2.5-flash`; a phone that only ever had the old default moves to it once. Chips under the model box: steady / fastest / newest.
 - Test connection tries backup models when the chosen one fails and says which one works.
+
+## Added in 3.7.3: retired-model fix (compile- and unit-test-verified only; NOT tested on a physical device)
+- Found with Test connection on a real phone: Google answered HTTP 404 "no longer available to new users" for `gemini-2.5-flash` and `gemini-2.5-flash-lite`, so the 3.7.2 default did not work for that key.
+- The app now asks Google which models the key can use (ListModels) after a failure, tries them, remembers a retired model for a day, and saves the working model in Settings when the chosen one was retired.
+- Default model is `gemini-flash-latest` (Google's name that always points at the newest Flash); chips: Auto newest Flash / Auto Flash-Lite / 3.8 Flash. Fallback chain: chosen model, the two "latest" names, 3.8, 3.6, 2.5, then whatever Google lists.
+- Test connection lists the models the key can use and names the one that answers.
+- Not fixed (outside the app): one test hit a 27 s DNS failure (EAI_NODATA) on the phone's network; if it repeats, set Private DNS to Automatic or Off.

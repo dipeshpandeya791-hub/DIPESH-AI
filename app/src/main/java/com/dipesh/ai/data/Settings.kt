@@ -37,7 +37,7 @@ data class Settings(
     val geminiTtsModel: String = "gemini-2.5-flash-preview-tts"
 ) {
     companion object {
-        const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+        const val DEFAULT_GEMINI_MODEL = "gemini-flash-latest"
         const val DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-5"
         const val DEFAULT_WAKE = "dipesh, arena, arina, deepesh, दिपेश, एरीना"
     }

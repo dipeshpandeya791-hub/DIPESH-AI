@@ -168,7 +168,7 @@ fun SettingsScreen(vm: AssistantViewModel, onRequestPermissions: (Array<String>)
             GlassTextField(gModel, { gModel = it; vm.update { st -> st.copy(geminiModel = it.trim().ifEmpty { Settings.DEFAULT_GEMINI_MODEL }) } }, "Gemini model")
             Spacer(Modifier.height(6.dp))
             ChipRow {
-                listOf("gemini-2.5-flash" to "2.5 Flash (steady)", "gemini-2.5-flash-lite" to "2.5 Flash-Lite (fastest)", "gemini-3.8-flash" to "3.8 Flash (newest, often busy)").forEach { (v, l) ->
+                listOf("gemini-flash-latest" to "Auto: newest Flash", "gemini-flash-lite-latest" to "Auto: Flash-Lite (fastest)", "gemini-3.8-flash" to "3.8 Flash").forEach { (v, l) ->
                     GlassChip(l, gModel == v, { gModel = v; vm.update { st -> st.copy(geminiModel = v) } })
                 }
             }

@@ -2,6 +2,7 @@ package com.dipesh.ai
 
 import com.dipesh.ai.net.ApiClient
 import com.dipesh.ai.net.ApiError
+import com.dipesh.ai.net.ModelCatalog
 import com.dipesh.ai.net.NetErrors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +35,11 @@ class Brain(private val store: Store, private val tools: Tools) {
     private val noMedium = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     /** Models that answered "overloaded" recently, with the time until which they go to the back of the line. */
     private val busyUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /** Models Google answered "not found / no longer available" for, left out for a day. */
+    private val gone = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /** Models this key can use, as listed by Google (fetched only after a failure). */
+    @Volatile private var catalog: List<String> = emptyList()
+    @Volatile private var catalogAt = 0L
 
     data class Result(val text: String, val isError: Boolean = false)
 
@@ -119,11 +125,26 @@ class Brain(private val store: Store, private val tools: Tools) {
          */
         suspend fun open(waitSec: Int): Pair<ResponseBody, String> {
             val now = System.currentTimeMillis()
-            val chain = Models.chain(preferred).sortedBy { (busyUntil[it] ?: 0L) > now } // stable: busy ones last
+            val chain = ArrayList(Models.chain(preferred).filter { (gone[it] ?: 0L) <= now }.sortedBy { (busyUntil[it] ?: 0L) > now }) // stable: busy ones last
+            var discovered = false
+            // Asks Google which models this key can use and adds them, once per call (and at most every 10 minutes).
+            fun discover() {
+                if (discovered) return
+                discovered = true
+                if (catalog.isEmpty() || System.currentTimeMillis() - catalogAt > 10 * 60_000L) {
+                    val found = ModelCatalog.fetch(store.geminiKey)
+                    if (found.isNotEmpty()) { catalog = found; catalogAt = System.currentTimeMillis() }
+                }
+                for (c in catalog.take(4)) if (c !in chain && (gone[c] ?: 0L) <= System.currentTimeMillis()) chain.add(c)
+            }
+            if (catalog.isNotEmpty()) { discovered = false; discover() }
             var lastCode = 0
             var lastBody = ""
             var netRetried = false
-            for (m in chain) {
+            var i = 0
+            while (true) {
+                if (i >= chain.size) { discover(); if (i >= chain.size) break }
+                val m = chain[i++]
                 var dropThinking = false
                 var lowOnly = false
                 var retried = false
@@ -143,6 +164,8 @@ class Brain(private val store: Store, private val tools: Tools) {
                         if (b != null) {
                             busyUntil.remove(m)
                             if (dropThinking && withTools) noThinking.add(m) // only the thinking setting was in the way
+                            // The model the person chose was retired: keep the one that works so every later message starts there.
+                            if (m != preferred && (gone[preferred] ?: 0L) > System.currentTimeMillis()) store.geminiModel = m
                             return b to m
                         }
                     }
@@ -156,13 +179,14 @@ class Brain(private val store: Store, private val tools: Tools) {
                             else -> break // this model cannot take the request: try the next one
                         }
                         401, 403 -> throw ApiError(lastCode, lastBody) // the key is the problem; other models will not help
+                        404 -> { gone[m] = System.currentTimeMillis() + Models.GONE_MS; discover(); break }
                         429, 503 -> { busyUntil[m] = System.currentTimeMillis() + Models.BUSY_MS; break }
                         500, 502, 504 -> {
                             if (retried) { busyUntil[m] = System.currentTimeMillis() + 60_000; break }
                             retried = true
                             delay(400)
                         }
-                        else -> break // 404 (unknown model) and the rest: next model
+                        else -> break
                     }
                 }
             }

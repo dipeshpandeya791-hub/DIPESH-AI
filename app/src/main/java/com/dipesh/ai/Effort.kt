@@ -91,7 +91,14 @@ object Models {
     /** How long an overloaded model goes to the back of the line. */
     const val BUSY_MS = 10 * 60_000L
 
-    /** The chosen model first, then steady, widely available ones. */
+    /**
+     * The chosen model first, then names that follow Google's newest models (these keep working when a numbered model is
+     * retired for new keys), then a few numbered ones. Unknown or retired names just answer 404 and are skipped.
+     */
     fun chain(preferred: String): List<String> =
-        listOf(preferred.trim(), "gemini-2.5-flash", "gemini-3.6-flash", "gemini-2.5-flash-lite").filter { it.isNotEmpty() }.distinct()
+        listOf(preferred.trim(), "gemini-flash-latest", "gemini-flash-lite-latest", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-2.5-flash")
+            .filter { it.isNotEmpty() }.distinct()
+
+    /** How long a model that answered 404 is left out. */
+    const val GONE_MS = 24 * 60 * 60_000L
 }

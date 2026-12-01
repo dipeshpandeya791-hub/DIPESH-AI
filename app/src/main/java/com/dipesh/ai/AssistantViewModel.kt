@@ -801,6 +801,10 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
                 else emptyList()
             }
             testing = false
+            // The chosen model is gone for this key but another one answers: use it from now on.
+            com.dipesh.ai.net.Diagnostics.workingAlternative(steps)?.let { alt ->
+                if (steps.any { it.code == "answer" && !it.ok && it.detail.contains("HTTP 404") }) store.geminiModel = alt
+            }
             if (steps.isEmpty()) {
                 // Other providers: one tiny question is the test.
                 val r = brain.reply(listOf(ChatMsg("user", "Reply with just the word OK.")), null) {}

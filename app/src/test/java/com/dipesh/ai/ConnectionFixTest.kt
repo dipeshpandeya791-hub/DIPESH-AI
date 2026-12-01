@@ -113,9 +113,9 @@ class VoiceSpeedTest {
 
 class ModelFallbackTest {
     @Test fun chainStartsWithTheChosenModelAndHasNoDuplicates() {
-        assertEquals(listOf("gemini-3.8-flash", "gemini-2.5-flash", "gemini-3.6-flash", "gemini-2.5-flash-lite"), Models.chain("gemini-3.8-flash"))
-        assertEquals(listOf("gemini-2.5-flash", "gemini-3.6-flash", "gemini-2.5-flash-lite"), Models.chain(" gemini-2.5-flash "))
-        assertEquals(4, Models.chain("my-custom-model").size)
+        assertEquals(listOf("gemini-3.8-flash", "gemini-flash-latest", "gemini-flash-lite-latest", "gemini-3.6-flash", "gemini-2.5-flash"), Models.chain("gemini-3.8-flash"))
+        assertEquals(listOf("gemini-2.5-flash", "gemini-flash-latest", "gemini-flash-lite-latest", "gemini-3.8-flash", "gemini-3.6-flash"), Models.chain(" gemini-2.5-flash "))
+        assertEquals(6, Models.chain("my-custom-model").size)
     }
 
     @Test fun gemini25UsesATokenBudgetAndGemini3UsesALevel() {
@@ -145,5 +145,40 @@ class ModelFallbackTest {
             st("alt", true, "ok", "Backup model (gemini-2.5-flash)")
         ))
         assertTrue(v, v.contains("overloaded") && v.contains("gemini-2.5-flash"))
+    }
+}
+
+class ModelCatalogTest {
+    @Test fun parseKeepsOnlyTextModelsThatCanAnswer() {
+        val json = """{"models":[
+            {"name":"models/gemini-3.8-flash","supportedGenerationMethods":["generateContent","countTokens"]},
+            {"name":"models/gemini-3.8-flash-preview-tts","supportedGenerationMethods":["generateContent"]},
+            {"name":"models/embedding-001","supportedGenerationMethods":["embedContent"]},
+            {"name":"models/gemini-2.5-flash-image","supportedGenerationMethods":["generateContent"]},
+            {"name":"models/gemini-pro-x","supportedGenerationMethods":["embedContent"]},
+            {"name":"models/gemini-live-2.5-flash","supportedGenerationMethods":["generateContent"]},
+            {"name":"models/gemini-3.6-flash"}
+        ]}"""
+        assertEquals(listOf("gemini-3.8-flash", "gemini-3.6-flash"), com.dipesh.ai.net.ModelCatalog.parse(json))
+        assertTrue(com.dipesh.ai.net.ModelCatalog.parse("not json").isEmpty())
+        assertTrue(com.dipesh.ai.net.ModelCatalog.parse("{}").isEmpty())
+    }
+
+    @Test fun rankPutsFastNewModelsFirst() {
+        val ranked = com.dipesh.ai.net.ModelCatalog.rank(listOf("gemini-2.5-pro", "gemini-3.8-flash", "gemini-2.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash-lite", "gemini-2.5-flash", "gemini-3.8-flash"))
+        assertEquals(listOf("gemini-3.8-flash", "gemini-3.6-flash", "gemini-2.5-flash", "gemini-3.8-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-pro"), ranked)
+    }
+
+    @Test fun retiredModelVerdictAndAlternative() {
+        fun st(code: String, ok: Boolean, detail: String = "", name: String = code) = Diagnostics.Step(name, ok, 100, detail, code)
+        val steps = listOf(
+            st("dns", true), st("key", true),
+            st("answer", false, "HTTP 404: no longer available to new users", "Gemini answer (gemini-2.5-flash-lite)"),
+            st("alt", false, "HTTP 404", "Backup model (gemini-2.5-flash)"),
+            st("alt", true, "ok", "Backup model (gemini-3.8-flash)")
+        )
+        assertEquals("gemini-3.8-flash", Diagnostics.workingAlternative(steps))
+        assertTrue(Diagnostics.verdict(steps).contains("no longer offers"))
+        assertEquals(null, Diagnostics.workingAlternative(steps.take(3)))
     }
 }
